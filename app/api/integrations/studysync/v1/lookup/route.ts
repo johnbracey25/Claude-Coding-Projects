@@ -51,3 +51,8 @@ export async function POST(request: Request) {
     return reply({ error: "Lookup failed" }, 503);
   }
 }
+
+// A deployment check for staff. Never query records or reveal secret configuration.
+export function GET() {
+  return reply({ service: "StudySync lookup", version: 1 });
+}

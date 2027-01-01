@@ -19,14 +19,17 @@ const PUBLIC_PREFIXES = [
 ];
 
 function isPublic(pathname: string): boolean {
-  // The exact integration route authenticates the service token before reading data.
-  if (pathname === "/" || pathname === "/api/integrations/studysync/v1/lookup") return true;
+  if (pathname === "/") return true;
   return PUBLIC_PREFIXES.some(
     (p) => p !== "/" && (pathname === p || pathname.startsWith(`${p}/`))
   );
 }
 
 export async function updateSession(request: NextRequest) {
+  // This exact handler authenticates server requests independently of browser sessions.
+  if (request.nextUrl.pathname === "/api/integrations/studysync/v1/lookup") {
+    return NextResponse.next();
+  }
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
   const key = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
   if (!url || !key || url.includes("YOUR-PROJECT")) {
