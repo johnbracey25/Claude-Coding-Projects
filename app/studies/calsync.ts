@@ -33,19 +33,24 @@ export async function passToCalSync(studyId: string, candidateId: string, visit:
       db.from("people").select("first_name,last_name,email,phone")
         .eq("id", personId).eq("status", "active").eq("consent_to_contact", true)
         .is("archived_at", null).maybeSingle(),
-      db.from("studies").select("visit_plan").eq("id", studyId).eq("status", "recruiting").maybeSingle(),
+      db.from("studies").select("visit_plan,name").eq("id", studyId).eq("status", "recruiting").maybeSingle(),
       db.from("appointments").select("id").eq("study_id", studyId)
         .eq("person_id", personId).neq("status", "cancelled").limit(1),
     ]);
     if (person.error || study.error || booked.error || !person.data || !study.data?.visit_plan?.visits?.[visit] || !booked.data)
       return failed("Check active status, consent and recruiting study.");
     if (booked.data.length) return failed("Already scheduled in EVE. Review there.");
+    const allowed = process.env.STUDYSYNC_STUDY_IDS.split(",").map(id => id.trim()).filter(id => uuid.test(id));
+    const studyName = study.data.name.trim().toLowerCase();
+    const approved = await db.from("studies").select("name").in("id", allowed).eq("status", "recruiting");
+    if (approved.error || approved.data?.filter(row => row.name.trim().toLowerCase() === studyName).length !== 1)
+      return failed("Check the study name. It must uniquely identify one approved study.");
     const p = person.data;
     const response = await fetch(url, {
       method: "POST", redirect: "error", cache: "no-store", signal: AbortSignal.timeout(12000),
       headers: { Authorization: "Bearer " + key, "Content-Type": "application/json" },
       body: JSON.stringify({
-        sender: user.email.toLowerCase(), studyId, personId, candidate: candidate.data.id, visit,
+        sender: user.email.toLowerCase(), studyName: study.data.name, studyId, personId, candidate: candidate.data.id, visit,
         contact: { name: [p.first_name, p.last_name].filter(Boolean).join(" "), email: p.email || "", phone: p.phone || "" },
         preferences: sanitizeAvailability(candidate.data.availability_pref),
       }),

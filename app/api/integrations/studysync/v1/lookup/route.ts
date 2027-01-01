@@ -19,10 +19,26 @@ export async function POST(request: Request) {
   if (expected.length !== supplied.length || !timingSafeEqual(expected, supplied)) return unavailable();
   if (Number(request.headers.get("content-length")) > 1024) return unavailable();
   try {
-    const { studyId, personId } = await request.json();
-    if (typeof studyId !== "string" || !uuid.test(studyId) || !allowed.includes(studyId.toLowerCase())
-        || typeof personId !== "string" || !uuid.test(personId)) return unavailable();
+    const input = await request.json();
     const db = createAdminClient();
+    let { studyId, personId } = input;
+    if (!studyId && typeof input.studyName === "string" && input.studyName.trim()) {
+      const matches = await db.from("studies").select("id,name")
+        .in("id", allowed.filter(id => uuid.test(id))).eq("status", "recruiting");
+      const exact = matches.data?.filter(row => row.name.trim().toLowerCase() === input.studyName.trim().toLowerCase());
+      if (matches.error || exact?.length !== 1) return unavailable();
+      studyId = exact[0].id;
+    }
+    if (typeof studyId !== "string" || !uuid.test(studyId) || !allowed.includes(studyId.toLowerCase())) return unavailable();
+    if (!personId && typeof input.email === "string") {
+      const email = input.email.trim().toLowerCase();
+      if (!/^[^@\s]+@[^@\s]+$/.test(email) || email.includes("*") || email.length > 254) return unavailable();
+      const match = await db.from("people").select("id,email")
+        .ilike("email", email.replace(/[\\%_]/g, "\\$&")).maybeSingle();
+      if (match.error || !match.data || match.data.email?.toLowerCase() !== email) return unavailable();
+      personId = match.data.id;
+    }
+    if (typeof personId !== "string" || !uuid.test(personId)) return unavailable();
     const candidate = await db.from("candidates").select("id,availability_pref")
       .eq("person_id", personId).eq("study_id", studyId)
       .eq("status", "responded").eq("response", "interested").maybeSingle();
@@ -41,7 +57,7 @@ export async function POST(request: Request) {
     const p = person.data;
     const scheduling = process.env.STUDYSYNC_SCHEDULING_IDS?.split(",").map(s => s.trim().toLowerCase());
     return reply({
-      candidate: candidate.data.id,
+      candidate: candidate.data.id, personId, studyId,
       contact: { name: [p.first_name, p.last_name].filter(Boolean).join(" "), email: p.email || "", phone: p.phone || "" },
       preferences: sanitizeAvailability(candidate.data.availability_pref),
       study: study.data,
