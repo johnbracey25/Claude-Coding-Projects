@@ -19,7 +19,8 @@ const PUBLIC_PREFIXES = [
 ];
 
 function isPublic(pathname: string): boolean {
-  if (pathname === "/") return true;
+  // The exact integration route authenticates the service token before reading data.
+  if (pathname === "/" || pathname === "/api/integrations/studysync/v1/lookup") return true;
   return PUBLIC_PREFIXES.some(
     (p) => p !== "/" && (pathname === p || pathname.startsWith(`${p}/`))
   );

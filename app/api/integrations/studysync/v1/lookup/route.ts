@@ -1,0 +1,53 @@
+import { timingSafeEqual } from "node:crypto";
+import { NextResponse } from "next/server";
+import { sanitizeAvailability } from "@/lib/availability";
+import { createAdminClient } from "@/lib/supabase/admin";
+
+export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
+const reply = (body: unknown, status = 200) =>
+  NextResponse.json(body, { status, headers: { "Cache-Control": "private, no-store" } });
+const unavailable = () => reply({ error: "Unavailable" }, 404);
+const uuid = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i;
+
+export async function POST(request: Request) {
+  const key = process.env.STUDYSYNC_IMPORT_TOKEN;
+  const allowed = process.env.STUDYSYNC_STUDY_IDS?.split(",").map(s => s.trim().toLowerCase());
+  if (!key || key.length < 32 || !allowed?.some(id => uuid.test(id))) return unavailable();
+  const expected = Buffer.from("Bearer " + key);
+  const supplied = Buffer.from(request.headers.get("authorization") || "");
+  if (expected.length !== supplied.length || !timingSafeEqual(expected, supplied)) return unavailable();
+  if (Number(request.headers.get("content-length")) > 1024) return unavailable();
+  try {
+    const { studyId, personId } = await request.json();
+    if (typeof studyId !== "string" || !uuid.test(studyId) || !allowed.includes(studyId.toLowerCase())
+        || typeof personId !== "string" || !uuid.test(personId)) return unavailable();
+    const db = createAdminClient();
+    const candidate = await db.from("candidates").select("id,availability_pref")
+      .eq("person_id", personId).eq("study_id", studyId)
+      .eq("status", "responded").eq("response", "interested").maybeSingle();
+    if (candidate.error || !candidate.data) return unavailable();
+    const [person, study, booked] = await Promise.all([
+      db.from("people").select("first_name,last_name,email,phone")
+        .eq("id", personId).eq("status", "active").eq("consent_to_contact", true)
+        .is("archived_at", null).maybeSingle(),
+      db.from("studies").select("name,visit_plan,start_window,end_window,min_lead_hours,buffer_min")
+        .eq("id", studyId).eq("status", "recruiting").maybeSingle(),
+      db.from("appointments").select("id").eq("study_id", studyId)
+        .eq("person_id", personId).neq("status", "cancelled").limit(1),
+    ]);
+    if (person.error || study.error || booked.error || !person.data || !study.data || !booked.data) return unavailable();
+    if (booked.data.length) return reply({ error: "Existing appointment" }, 409);
+    const p = person.data;
+    const scheduling = process.env.STUDYSYNC_SCHEDULING_IDS?.split(",").map(s => s.trim().toLowerCase());
+    return reply({
+      candidate: candidate.data.id,
+      contact: { name: [p.first_name, p.last_name].filter(Boolean).join(" "), email: p.email || "", phone: p.phone || "" },
+      preferences: sanitizeAvailability(candidate.data.availability_pref),
+      study: study.data,
+      scheduling: scheduling?.includes(studyId.toLowerCase()) === true,
+    });
+  } catch {
+    return reply({ error: "Lookup failed" }, 503);
+  }
+}
