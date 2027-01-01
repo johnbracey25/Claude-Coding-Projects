@@ -144,7 +144,7 @@ export default async function StudyDetailPage({
           </p>
         ) : (
           <div className="mt-4">
-            <CandidatesTable candidates={candidates} studyId={study.id} />
+            <CandidatesTable candidates={candidates} studyId={study.id} visits={visits} recruiting={study.status === "recruiting"} />
           </div>
         )}
       </main>

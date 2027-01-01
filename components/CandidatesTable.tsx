@@ -9,7 +9,8 @@ import {
   setStatusById,
 } from "@/app/studies/actions";
 import type { CandidateWithPerson } from "@/lib/studies";
-import type { CandidateStatus } from "@/lib/types";
+import { passToCalSync } from "@/app/studies/calsync";
+import type { VisitDef, CandidateStatus } from "@/lib/types";
 import {
   formatAvailability,
   DAY_OPTIONS,
@@ -37,8 +38,10 @@ const STATUS_OPTIONS: CandidateStatus[] = [
 
 export default function CandidatesTable({
   candidates,
-  studyId,
+  studyId, visits, recruiting,
 }: {
+  visits: VisitDef[];
+  recruiting: boolean;
   candidates: CandidateWithPerson[];
   studyId: string;
 }) {
@@ -77,6 +80,32 @@ export default function CandidatesTable({
       return dayOk && timeOk;
     });
   }, [candidates, filterActive, filterDays, filterTimes]);
+
+  const [transfer, setTransfer] = useState<Set<string>>(new Set());
+  const [sending, setSending] = useState(false);
+  const [visit, setVisit] = useState(0);
+  const [results, setResults] = useState<Record<string, {ok: boolean; message: string}>>({});
+  const canTransfer = (c: CandidateWithPerson) => recruiting && visits.length > 0 &&
+    c.status === "responded" && c.response === "interested" && c.person.status === "active";
+  const queue = visible.filter(c => transfer.has(c.id) && canTransfer(c));
+  async function sendDrafts() {
+    if (sending || !queue.length) return;
+    setSending(true);
+    try {
+      for (const c of queue) {
+        const result = await passToCalSync(studyId, c.id, visit).catch(() =>
+          ({ ok: false, message: "Could not confirm transfer. Retry safely." }));
+        setResults(prev => ({ ...prev, [c.id]: result }));
+        if (result.ok) setTransfer(prev => {
+          const next = new Set(prev);
+          next.delete(c.id);
+          return next;
+        });
+      }
+    } finally {
+      setSending(false);
+    }
+  }
 
   function toggle(id: string) {
     setSelected((prev) => {
@@ -193,7 +222,29 @@ export default function CandidatesTable({
         )}
       </div>
 
-      <div className="overflow-hidden rounded-lg border border-slate-200 bg-white">
+      <section className="my-3 flex flex-wrap items-center gap-3 rounded-lg border border-slate-200 bg-white p-3">
+        <div className="min-w-48 flex-1">
+          <h3 className="text-sm font-semibold text-slate-900">Pass to CalSync</h3>
+          <p className="mt-1 text-xs text-slate-600">
+            {recruiting ? "Check interested candidates below. Only visible selections transfer as drafts. No invitations or bookings." : "Open recruitment to transfer participants."}
+          </p>
+        </div>
+        <label className="text-sm">Visit{" "}
+          <select className="rounded border border-slate-300 p-2" disabled={sending}
+            value={visit} onChange={e => {setVisit(Number(e.target.value)); setResults({}); setTransfer(new Set());}}>
+            {visits.map((v,i) => <option key={i} value={i}>{v.name || "Visit " + (i + 1)}</option>)}
+          </select>
+        </label>
+        <button type="button" onClick={sendDrafts} disabled={sending || pending || !queue.length}
+          className="rounded-lg bg-brand px-4 py-2 text-sm font-semibold text-white disabled:opacity-50">
+          {sending ? "Sending…" : "Send to CalSync (" + queue.length + ")"}
+        </button>
+        {Object.keys(results).length > 0 && <p role="status" className="w-full text-xs text-slate-600">
+          {Object.values(results).filter(r => r.ok).length} in CalSync · {Object.values(results).filter(r => !r.ok).length} need review
+        </p>}
+      </section>
+
+      <div className="overflow-x-auto rounded-lg border border-slate-200 bg-white">
         <table className="w-full text-left text-sm">
           <thead className="border-b border-slate-200 bg-slate-50 text-slate-500">
             <tr>
@@ -202,10 +253,11 @@ export default function CandidatesTable({
                   type="checkbox"
                   checked={allChecked}
                   onChange={toggleAll}
-                  aria-label="Select all"
+                  aria-label="Select all for invitation"
                 />
               </th>
               <th className="px-3 py-2 font-medium">Name</th>
+              <th className="px-3 py-2 font-medium">Pass to CalSync</th>
               <th className="px-3 py-2 font-medium">Contact</th>
               <th className="px-3 py-2 font-medium">Response link</th>
               <th className="px-3 py-2 font-medium">Status</th>
@@ -215,7 +267,7 @@ export default function CandidatesTable({
           <tbody className="divide-y divide-slate-100">
             {visible.length === 0 ? (
               <tr>
-                <td colSpan={6} className="px-3 py-6 text-center text-sm text-slate-500">
+                <td colSpan={7} className="px-3 py-6 text-center text-sm text-slate-500">
                   No candidates match this availability.
                 </td>
               </tr>
@@ -231,7 +283,7 @@ export default function CandidatesTable({
                         type="checkbox"
                         checked={selected.has(c.id)}
                         onChange={() => toggle(c.id)}
-                        aria-label={`Select ${name}`}
+                        aria-label={`Select ${name} for invitation`}
                       />
                     </td>
                     <td className="px-3 py-2">
@@ -250,6 +302,16 @@ export default function CandidatesTable({
                             {formatAvailability(c.availability_pref)}
                           </p>
                         )}
+                    </td>
+                    <td className="min-w-32 px-3 py-2">
+                      <label className="inline-flex min-h-10 items-center gap-2 text-xs text-slate-600">
+                        <input type="checkbox" aria-label={"Pass " + name + " to CalSync"}
+                          className="h-5 w-5" checked={canTransfer(c) && transfer.has(c.id)}
+                          disabled={sending || !canTransfer(c) || results[c.id]?.ok}
+                          onChange={() => toggleFrom(transfer, setTransfer, c.id)} />
+                        {!canTransfer(c) && "Unavailable"}
+                      </label>
+                      {results[c.id] && <p className={results[c.id].ok ? "text-xs text-emerald-700" : "text-xs text-rose-700"}>{results[c.id].message}</p>}
                     </td>
                     <td className="px-3 py-2 text-slate-600">
                       {p.email ?? p.phone ?? "-"}
